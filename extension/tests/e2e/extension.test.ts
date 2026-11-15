@@ -17,7 +17,8 @@ const FIXTURE = `<!doctype html><html lang="en"><body>
   <p id="mixed">Please read <a id="link" href="#">the manual</a> before you start.</p>
   <p id="with-icon">Please read the <img id="icon" alt="manual icon" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="> manual before you start.</p>
   <div id="labels"><a id="label-a" href="#one">Detect changes</a> <a id="label-b" href="#two">Show more</a></div>
-  <nav id="chrome"><a href="#four">Code</a> <a href="#five">Pull requests</a></nav>
+  <ul><li id="stats"><strong>Test Files</strong>: ✅ <strong>3 passes</strong> · 3 total</li></ul>
+  <nav id="chrome"><ul><li><a id="nav-code" href="#four">Code</a></li><li><a id="nav-pr" href="#five">Pull requests</a></li></ul></nav>
   <p id="file-name"><a id="file-link" href="#three">assets</a></p>
   <pre id="pre">const untouched = "code stays";</pre>
   <p id="opt-out" translate="no">Brand name stays</p>
@@ -171,8 +172,14 @@ describe.each([
     // A file name in a link is left alone.
     expect(await textOf(driver, "file-link")).toBe("assets");
     expect(await driver.executeScript("return document.querySelector('#file-link')?.getAttribute('href')")).toBe("#three");
-    // Navigation stays in the page's own language.
-    expect(await textOf(driver, "chrome")).toBe("Code Pull requests");
+    // Navigation is translated label by label, keeping its links.
+    expect(await textOf(driver, "nav-code")).toMatch(JAPANESE);
+    expect(await textOf(driver, "nav-pr")).toMatch(JAPANESE);
+    expect(await driver.executeScript("return document.querySelector('#nav-code')?.getAttribute('href')")).toBe("#four");
+
+    // Emphasis in a label line survives.
+    expect(await driver.executeScript("return document.querySelectorAll('#stats strong').length")).toBe(2);
+    expect(await driver.executeScript("return document.querySelector('#stats strong')?.textContent ?? ''")).toMatch(JAPANESE);
 
     await driver.close();
     await driver.switchTo().window(extensionHandle);
@@ -240,6 +247,8 @@ describe.each([
     expect(await textOf(driver, "plain")).toBe(PLAIN);
     expect(await textOf(driver, "mixed")).toBe("Please read the manual before you start.");
     expect(await textOf(driver, "label-a")).toBe("Detect changes");
+    expect(await textOf(driver, "stats")).toBe("Test Files: ✅ 3 passes · 3 total");
+    expect(await textOf(driver, "nav-code")).toBe("Code");
     expect(await driver.executeScript("return document.querySelector('#link')?.textContent ?? null")).toBe("the manual");
 
     // Reloading the page does not translate it by itself.

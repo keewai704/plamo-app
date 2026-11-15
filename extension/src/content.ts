@@ -13,8 +13,11 @@ const OVERLAY_ID = "kotoba-overlay";
 const EXCLUDED =
   "script,style,noscript,textarea,input,select,option,code,pre,kbd,samp,var,svg,math,canvas,template," +
   "[hidden],[aria-hidden='true'],.sr-only,.visually-hidden,.visuallyhidden,.screen-reader-text," +
-  "nav,footer,[role='navigation'],[role='contentinfo']," +
   `[translate="no"],.notranslate,[contenteditable=""],[contenteditable="true"],#${OVERLAY_ID}`;
+/** Menus and the footer: translated where they stand, never absorbed by a block around them. */
+const CHROME = "nav,footer,[role='navigation'],[role='contentinfo']";
+/** Inline emphasis that a label line keeps while it is translated. */
+const FORMATTED = "strong,em,b,i,u,mark,sup,sub";
 /** Blocks of prose. The text of each leaf block is replaced with its translation. */
 const UNIT_SELECTOR =
   "p,li,td,th,dt,dd,h1,h2,h3,h4,h5,h6,blockquote,figcaption,summary,caption,legend,label," +
@@ -122,10 +125,37 @@ function inlineText(element: Element): string {
     } else if (node.nodeType === Node.ELEMENT_NODE) {
       const child = node as Element;
       if (child.tagName === "BR") text += " ";
-      else if (!child.matches(EXCLUDED)) text += inlineText(child);
+      else if (!child.matches(EXCLUDED) && !child.matches(CHROME)) text += inlineText(child);
     }
   }
   return text;
+}
+
+/** The text nodes of an element that hold words, skipping code and page chrome. */
+function textNodesOf(element: Element): Text[] {
+  const nodes: Text[] = [];
+  for (const node of element.childNodes) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (/\p{L}/u.test(node.nodeValue ?? "")) nodes.push(node as Text);
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      const child = node as Element;
+      if (!child.matches(EXCLUDED) && !child.matches(CHROME)) nodes.push(...textNodesOf(child));
+    }
+  }
+  return nodes;
+}
+
+/**
+ * A label line such as "**Test Files**: 3 passed · 3 total". Its emphasis stays
+ * because each piece is translated where it stands instead of as one sentence.
+ */
+function isLabelLine(element: HTMLElement, text: string): boolean {
+  if (text.length > 160 || /[.!?。！？]$/.test(text)) return false;
+  let formatted = 0;
+  for (const child of element.querySelectorAll(FORMATTED)) {
+    if (/\p{L}/u.test(unitText(child))) formatted++;
+  }
+  return formatted >= 2;
 }
 
 function unitText(element: Element): string {
@@ -190,8 +220,8 @@ function collectUnits(): HTMLElement[] {
     const links = labelsOf(element);
     const whole = links.find((link) => unitText(link) === text);
     if (whole) {
-      // A single label: file names and one-word menu items stay as they are.
-      if (text.includes(" ")) units.add(whole);
+      // A single label: a file name stays as it is, a menu item is translated.
+      if (text.includes(" ") || element.closest(CHROME)) units.add(whole);
       continue;
     }
     if (links.length >= 2 && !/[.!?。！？]$/.test(text)) {
@@ -205,7 +235,7 @@ function collectUnits(): HTMLElement[] {
 }
 
 interface Unit {
-  element: HTMLElement;
+  target: HTMLElement | Text;
   text: string;
 }
 
@@ -220,8 +250,8 @@ class PageSession {
   private readonly scheduled = new WeakSet<HTMLElement>();
   /** Text nodes taken out of a block, with where they belong. */
   private readonly removed: { parent: Node; next: Node | null; node: Text }[] = [];
-  /** The translation put at the start of each block. */
-  private readonly inserted = new Map<HTMLElement, Text>();
+  /** The translation put in place of each unit. */
+  private readonly inserted = new Map<HTMLElement | Text, Text>();
   /** Blocks this session rewrote, whose mutations are its own doing. */
   private readonly replaced = new WeakSet<Element>();
   private readonly observer: IntersectionObserver;
@@ -268,7 +298,11 @@ class PageSession {
         if (!/\p{L}/u.test(text.data)) continue;
         this.removed.push({ parent: element, next: text.nextSibling, node: text });
         text.remove();
-      } else if (node.nodeType === Node.ELEMENT_NODE && !(node as Element).matches(EXCLUDED)) {
+      } else if (
+        node.nodeType === Node.ELEMENT_NODE &&
+        !(node as Element).matches(EXCLUDED) &&
+        !(node as Element).matches(CHROME)
+      ) {
         this.removeText(node as Element);
       }
     }
@@ -306,7 +340,16 @@ class PageSession {
       this.observer.unobserve(entry.target);
       const element = entry.target as HTMLElement;
       const text = unitText(element);
-      if (text && needsTranslation(text, this.settings.target)) this.queue.push({ element, text });
+      if (!text || !needsTranslation(text, this.settings.target)) continue;
+      if (isLabelLine(element, text)) {
+        // Keep the emphasis: every piece of the label is translated where it stands.
+        for (const node of textNodesOf(element)) {
+          const piece = node.data.trim();
+          if (piece && needsTranslation(piece, this.settings.target)) this.queue.push({ target: node, text: piece });
+        }
+      } else {
+        this.queue.push({ target: element, text });
+      }
     }
     this.pump();
   }
@@ -341,9 +384,25 @@ class PageSession {
     }
     const translated = result.text.trim();
     if (!translated || translated === unit.text) return;
-    this.replaced.add(unit.element);
-    this.removeText(unit.element);
-    this.inserted.set(unit.element, insertTranslation(unit.element, translated));
+
+    if (unit.target instanceof Text) {
+      const text = unit.target;
+      const parent = text.parentNode;
+      if (!parent) return;
+      const leading = /^\s*/.exec(text.data)?.[0] ?? "";
+      const trailing = /\s*$/.exec(text.data)?.[0] ?? "";
+      const node = document.createTextNode(`${leading}${translated}${trailing}`);
+      this.removed.push({ parent, next: text.nextSibling, node: text });
+      parent.insertBefore(node, text);
+      text.remove();
+      if (parent instanceof Element) this.replaced.add(parent);
+      this.inserted.set(unit.target, node);
+      return;
+    }
+
+    this.replaced.add(unit.target);
+    this.removeText(unit.target);
+    this.inserted.set(unit.target, insertTranslation(unit.target, translated));
   }
 }
 
