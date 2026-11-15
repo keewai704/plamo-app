@@ -341,8 +341,9 @@ class PageSession {
       const element = entry.target as HTMLElement;
       const text = unitText(element);
       if (!text || !needsTranslation(text, this.settings.target)) continue;
-      if (isLabelLine(element, text)) {
-        // Keep the emphasis: every piece of the label is translated where it stands.
+      if (isLabelLine(element, text) || element.matches("a, button, summary")) {
+        // Keep the label's own element: the translation goes where its words were,
+        // so a flex menu item keeps its width and its icon.
         for (const node of textNodesOf(element)) {
           const piece = node.data.trim();
           if (piece && needsTranslation(piece, this.settings.target)) this.queue.push({ target: node, text: piece });
